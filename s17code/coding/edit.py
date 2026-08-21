@@ -18,8 +18,8 @@ arithmetic at all.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from .guard import guard_path
 from .workspace import Workspace
@@ -69,6 +69,25 @@ def read_code(workspace: Workspace, ledger: EditLedger, relative: str, *,
     }
 
 
+# `read_code` renders every line as f"{number:>6}  {line}". That numbered view is
+# the only representation of the file the agent is given, and `require_read`
+# means it must go through it before editing — so an anchor copied out of it is
+# the normal case, not a mistake.
+_GUTTER = re.compile(r"^\s*\d+  ")
+
+
+def _without_line_numbers(text: str) -> str | None:
+    """Strip read_code's gutter, but only if every line carries one.
+
+    Returning None means "this does not look like the numbered view", which
+    keeps a file whose own content happens to start with numbers safe.
+    """
+    lines = text.split("\n")
+    if not lines or not all(_GUTTER.match(line) for line in lines):
+        return None
+    return "\n".join(_GUTTER.sub("", line, count=1) for line in lines)
+
+
 def apply_edit(workspace: Workspace, ledger: EditLedger, relative: str, *,
                old_string: str, new_string: str, replace_all: bool = False) -> dict:
     """Replace an exact, unique string. Refuses on anything ambiguous."""
@@ -87,10 +106,20 @@ def apply_edit(workspace: Workspace, ledger: EditLedger, relative: str, *,
     occurrences = original.count(old_string)
 
     if occurrences == 0:
-        raise EditError(
-            f"old_string does not appear in {relative}. It must match exactly, "
-            "including indentation and whitespace."
-        )
+        # The literal form is always preferred; this is only a fallback for an
+        # anchor that matches nothing as given. Without it the mandatory
+        # read-then-edit sequence cannot be completed at all: the read hands back
+        # a numbered view and the edit demands the unnumbered file.
+        candidate = _without_line_numbers(old_string)
+        if candidate and candidate != old_string and original.count(candidate):
+            old_string, occurrences = candidate, original.count(candidate)
+        else:
+            raise EditError(
+                f"old_string does not appear in {relative}. It must match the file "
+                "exactly, including indentation and whitespace. Note that the line "
+                "numbers read_code puts in front of each line are not part of the "
+                "file — the anchor is the code itself."
+            )
     if occurrences > 1 and not replace_all:
         raise EditError(
             f"old_string appears {occurrences} times in {relative}. Include more "
