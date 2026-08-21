@@ -113,6 +113,14 @@ def apply_edit(workspace: Workspace, ledger: EditLedger, relative: str, *,
         candidate = _without_line_numbers(old_string)
         if candidate and candidate != old_string and original.count(candidate):
             old_string, occurrences = candidate, original.count(candidate)
+            # Both sides were copied out of the same numbered view, so both sides
+            # have to lose the gutter. Stripping only the anchor is worse than
+            # refusing: the edit succeeds and writes a line number into the
+            # source. Observed exactly once, which is once too many:
+            #     3      return sum(numbers) / len(numbers) if numbers else 0
+            replacement = _without_line_numbers(new_string)
+            if replacement is not None:
+                new_string = replacement
         else:
             raise EditError(
                 f"old_string does not appear in {relative}. It must match the file "

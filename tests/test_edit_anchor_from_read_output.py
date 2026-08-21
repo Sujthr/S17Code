@@ -14,10 +14,27 @@ Observed on a real run, six times in a row on the same node:
 """
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from s17code.coding.edit import EditError, EditLedger, apply_edit, read_code
 from s17code.coding.workspace import Workspace
+
+
+def assert_no_line_numbers_in(body: str) -> None:
+    """No line of the file may begin with a line number.
+
+    The first version of this check looked for the padded gutter ("     3"), so a
+    real run that wrote "3      return ..." — the same gutter with its leading
+    spaces trimmed — passed the test while corrupting the file. Assert the
+    property, not one spelling of its violation.
+    """
+    for number, line in enumerate(body.splitlines(), 1):
+        assert not re.match(r"^\s*\d+\s", line), (
+            f"line {number} begins with a line number, so the gutter was written "
+            f"into the file: {line!r}"
+        )
 
 
 @pytest.fixture()
@@ -46,9 +63,48 @@ def test_an_anchor_copied_from_read_code_output_works(repo):
         new_string="    return sum(numbers) / len(numbers) if numbers else 0",
     )
     assert result["replaced"] == 1
-    assert "if numbers else 0" in (repo.root / "average.py").read_text(encoding="utf-8")
-    assert "     3" not in (repo.root / "average.py").read_text(encoding="utf-8"), \
-        "the gutter must not be written into the file"
+    body = (repo.root / "average.py").read_text(encoding="utf-8")
+    assert "if numbers else 0" in body
+    assert_no_line_numbers_in(body)
+
+
+def test_a_gutter_on_both_sides_is_stripped_from_both(repo):
+    """The regression that mattered.
+
+    A model that copies the anchor out of the numbered view usually writes the
+    replacement in the same shape. Stripping only the anchor is worse than
+    refusing the edit: it succeeds and writes a line number into the source.
+    Observed on a real run, once, which is once too many:
+
+        3      return sum(numbers) / len(numbers) if numbers else 0
+    """
+    ledger = EditLedger()
+    seen = read_code(repo, ledger, "average.py")
+    anchor = seen["text"].splitlines()[2]
+
+    apply_edit(
+        repo, ledger, "average.py",
+        old_string=anchor,
+        # Same gutter, leading spaces trimmed — exactly what the run produced.
+        new_string="3      return sum(numbers) / len(numbers) if numbers else 0",
+    )
+
+    body = (repo.root / "average.py").read_text(encoding="utf-8")
+    assert_no_line_numbers_in(body)
+    assert body.splitlines()[2] == "    return sum(numbers) / len(numbers) if numbers else 0"
+
+
+def test_the_fixture_file_still_runs_after_the_edit(repo):
+    """The edit has to leave valid Python behind, not just plausible text."""
+    ledger = EditLedger()
+    seen = read_code(repo, ledger, "average.py")
+    apply_edit(repo, ledger, "average.py", old_string=seen["text"].splitlines()[2],
+               new_string="3      return sum(numbers) / len(numbers) if numbers else 0")
+
+    namespace: dict = {}
+    exec((repo.root / "average.py").read_text(encoding="utf-8"), namespace)  # noqa: S102
+    assert namespace["average"]([]) == 0
+    assert namespace["average"]([1, 2, 3]) == 2
 
 
 def test_a_multi_line_anchor_from_read_output_works(repo):
