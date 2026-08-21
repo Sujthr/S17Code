@@ -68,38 +68,48 @@ def test_an_anchor_copied_from_read_code_output_works(repo):
     assert_no_line_numbers_in(body)
 
 
-def test_a_gutter_on_both_sides_is_stripped_from_both(repo):
-    """The regression that mattered.
+def test_a_numbered_replacement_is_refused_not_guessed_at(repo):
+    """The anchor may carry the gutter. The replacement may not.
 
-    A model that copies the anchor out of the numbered view usually writes the
-    replacement in the same shape. Stripping only the anchor is worse than
-    refusing the edit: it succeeds and writes a line number into the source.
-    Observed on a real run, once, which is once too many:
+    An anchor is checked — strip it wrongly and it fails to match. A replacement
+    is free text written straight into the file, so there is nothing to check it
+    against. Both guesses were tried on real runs first. Writing it verbatim put
+    a line number in the source:
 
         3      return sum(numbers) / len(numbers) if numbers else 0
+
+    and de-guttering it line by line could not recover the indentation when the
+    widths were uneven, producing Python that did not parse:
+
+        if not numbers:
+                return 0
+            return sum(numbers) / len(numbers)
     """
     ledger = EditLedger()
     seen = read_code(repo, ledger, "average.py")
-    anchor = seen["text"].splitlines()[2]
+    before = (repo.root / "average.py").read_text(encoding="utf-8")
 
-    apply_edit(
-        repo, ledger, "average.py",
-        old_string=anchor,
-        # Same gutter, leading spaces trimmed — exactly what the run produced.
-        new_string="3      return sum(numbers) / len(numbers) if numbers else 0",
-    )
+    with pytest.raises(EditError, match="line numbers"):
+        apply_edit(repo, ledger, "average.py",
+                   old_string=seen["text"].splitlines()[2],
+                   new_string="3      return sum(numbers) / len(numbers) if numbers else 0")
 
-    body = (repo.root / "average.py").read_text(encoding="utf-8")
-    assert_no_line_numbers_in(body)
-    assert body.splitlines()[2] == "    return sum(numbers) / len(numbers) if numbers else 0"
+    assert (repo.root / "average.py").read_text(encoding="utf-8") == before,         "a refused edit must not touch the file"
 
 
-def test_the_fixture_file_still_runs_after_the_edit(repo):
-    """The edit has to leave valid Python behind, not just plausible text."""
+def test_read_code_offers_the_unnumbered_lines_too(repo):
+    """So a caller never has to reconstruct the anchor from the numbered view."""
     ledger = EditLedger()
     seen = read_code(repo, ledger, "average.py")
-    apply_edit(repo, ledger, "average.py", old_string=seen["text"].splitlines()[2],
-               new_string="3      return sum(numbers) / len(numbers) if numbers else 0")
+
+    assert seen["content"].splitlines()[2] == "    return sum(numbers) / len(numbers)"
+    assert_no_line_numbers_in(seen["content"])
+
+    apply_edit(repo, ledger, "average.py",
+               old_string=seen["content"].splitlines()[2],
+               new_string=("    if not numbers:\n"
+                           "        return 0\n"
+                           "    return sum(numbers) / len(numbers)"))
 
     namespace: dict = {}
     exec((repo.root / "average.py").read_text(encoding="utf-8"), namespace)  # noqa: S102

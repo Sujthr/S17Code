@@ -66,6 +66,12 @@ def read_code(workspace: Workspace, ledger: EditLedger, relative: str, *,
         "total_lines": len(lines),
         "truncated": end < len(lines),
         "text": "\n".join(f"{start + i:>6}  {line}" for i, line in enumerate(window)),
+        # The same window without the gutter. `text` is for reading — the numbers
+        # are what make a ranged read worth anything — but `apply_edit` matches
+        # the file byte for byte, so an anchor has to come from somewhere the
+        # numbers were never added. Returning both means a caller never has to
+        # reconstruct one from the other.
+        "content": "\n".join(window),
     }
 
 
@@ -113,14 +119,30 @@ def apply_edit(workspace: Workspace, ledger: EditLedger, relative: str, *,
         candidate = _without_line_numbers(old_string)
         if candidate and candidate != old_string and original.count(candidate):
             old_string, occurrences = candidate, original.count(candidate)
-            # Both sides were copied out of the same numbered view, so both sides
-            # have to lose the gutter. Stripping only the anchor is worse than
-            # refusing: the edit succeeds and writes a line number into the
-            # source. Observed exactly once, which is once too many:
+            # The anchor can be de-guttered safely because it is checked: strip it
+            # wrongly and it simply fails to match. The replacement is free text
+            # and cannot be checked against anything, so guessing there is not
+            # safe and this refuses instead.
+            #
+            # Both wrong answers were tried on real runs before this one. Writing
+            # the replacement verbatim put a line number in the source:
             #     3      return sum(numbers) / len(numbers) if numbers else 0
-            replacement = _without_line_numbers(new_string)
-            if replacement is not None:
-                new_string = replacement
+            # De-guttering it line by line could not recover the indentation when
+            # the model's gutter widths were uneven, and produced Python that did
+            # not parse:
+            #     if not numbers:
+            #             return 0
+            #         return sum(numbers) / len(numbers)
+            # A refused edit costs one turn. A file silently broken costs the run.
+            if _without_line_numbers(new_string) is not None:
+                raise EditError(
+                    f"new_string looks like it still carries read_code's line "
+                    f"numbers. The anchor may be copied from the numbered view, but "
+                    f"the replacement is written into {relative} exactly as given — "
+                    f"send it as the code alone, with the real indentation and no "
+                    f"line numbers. read_code also returns 'content', which is the "
+                    f"same lines without the gutter."
+                )
         else:
             raise EditError(
                 f"old_string does not appear in {relative}. It must match the file "
